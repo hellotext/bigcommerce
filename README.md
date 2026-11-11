@@ -7,7 +7,9 @@ BigCommerce gates each script by its cookie category, so Hellotext registers thi
 | `part` | Category | Unlocks |
 | --- | --- | --- |
 | `widgets` | Functional | Webchat and the WhatsApp widget |
-| `popup` | Targeting | Popups and Push |
+| `popup` | Targeting | Popups |
+
+Push stays off: it needs a service worker served by the store, which BigCommerce stores do not have yet.
 | `tracking` | Analytics | Page, product and cart events, and customer identification |
 
 All copies share one SDK start. Purchases never come from here: BigCommerce reports them to Hellotext's backend.

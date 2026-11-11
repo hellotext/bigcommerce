@@ -9,10 +9,11 @@
   const STATE_KEY = '__hellotextBigCommerce'
 
   function configFor(parts) {
-    const config = { tracking: parts.has('tracking') }
+    // Push needs a service worker served by the store itself, which BigCommerce stores do not have yet.
+    const config = { tracking: parts.has('tracking'), push: false }
 
     if (!parts.has('widgets')) Object.assign(config, { webchat: false, whatsappWidget: false })
-    if (!parts.has('popup')) Object.assign(config, { popup: false, push: false })
+    if (!parts.has('popup')) Object.assign(config, { popup: false })
 
     return config
   }

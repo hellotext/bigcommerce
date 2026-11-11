@@ -26,10 +26,10 @@ function fakeWindow(routes = {}) {
 const hellotext = () => ({ session: 'session-1', headers: { Authorization: 'Bearer b' }, events: [], track(action, params) { this.events.push([action, params]); return Promise.resolve() } })
 
 test('starts only what the shopper accepted', () => {
-  assert.deepStrictEqual(configFor(new Set(['widgets'])), { tracking: false, popup: false, push: false })
-  assert.deepStrictEqual(configFor(new Set(['popup'])), { tracking: false, webchat: false, whatsappWidget: false })
-  assert.deepStrictEqual(configFor(new Set(['tracking'])), { tracking: true, webchat: false, whatsappWidget: false, popup: false, push: false })
-  assert.deepStrictEqual(configFor(new Set(['widgets', 'popup', 'tracking'])), { tracking: true })
+  assert.deepStrictEqual(configFor(new Set(['widgets'])), { tracking: false, push: false, popup: false })
+  assert.deepStrictEqual(configFor(new Set(['popup'])), { tracking: false, push: false, webchat: false, whatsappWidget: false })
+  assert.deepStrictEqual(configFor(new Set(['tracking'])), { tracking: true, push: false, webchat: false, whatsappWidget: false, popup: false })
+  assert.deepStrictEqual(configFor(new Set(['widgets', 'popup', 'tracking'])), { tracking: true, push: false })
 })
 
 test('maps a cart line to the variant the backend stores', () => {
