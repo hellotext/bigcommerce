@@ -8,6 +8,7 @@ const sessionStorage = () => {
 }
 
 const json = (body, ok = true) => ({ ok, json: async () => body })
+const text = (body, ok = true) => ({ ok, text: async () => body })
 
 function fakeWindow(routes = {}) {
   const calls = []
@@ -53,7 +54,7 @@ test('ignores an event with nothing in it', () => {
 })
 
 test('reports the cart and the signed-in shopper once', async () => {
-  const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), 'current.jwt': json({ token: 'jwt' }), '/big_commerce/sessions': json({}) })
+  const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), 'current.jwt': text('jwt\n'), '/big_commerce/sessions': json({}) })
   const Hellotext = hellotext()
 
   await reportSession(window, Hellotext, 'client')
@@ -74,6 +75,27 @@ test('reports again when the cart changes', async () => {
   await reportSession(window, Hellotext, null)
 
   assert.strictEqual(window.calls.filter(call => call.url.includes('/big_commerce/sessions')).length, 2)
+})
+
+test('reports the same cart again for a new Hellotext session', async () => {
+  const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), '/big_commerce/sessions': json({}) })
+  const Hellotext = hellotext()
+
+  await reportSession(window, Hellotext, null)
+  Hellotext.session = 'session-2'
+  await reportSession(window, Hellotext, null)
+
+  const reports = window.calls.filter(call => call.url.includes('/big_commerce/sessions'))
+  assert.deepStrictEqual(reports.map(call => JSON.parse(call.options.body).session), ['session-1', 'session-2'])
+})
+
+test('still reports the cart when the customer lookup fails', async () => {
+  const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), 'current.jwt': { ok: true, text: async () => { throw new Error('bad') } }, '/big_commerce/sessions': json({}) })
+
+  await reportSession(window, hellotext(), 'client')
+
+  const reports = window.calls.filter(call => call.url.includes('/big_commerce/sessions'))
+  assert.deepStrictEqual(JSON.parse(reports[0].options.body), { session: 'session-1', cart_id: 'cart-1' })
 })
 
 test('reports nothing for a guest with an empty cart', async () => {
@@ -102,6 +124,43 @@ test('tracks the page and subscribes to the events BigCommerce offers', async ()
 
   assert.deepStrictEqual(Hellotext.events.map(([action]) => action), ['page.viewed', 'cart.added'])
   assert.strictEqual(Hellotext.events[1][1].object_parameters.reference, 'cart-1')
+})
+
+test('names the cart when its last item is removed', async () => {
+  const handlers = {}
+  const routes = { '/api/storefront/carts': json([{ id: 'cart-1' }]), '/big_commerce/sessions': json({}) }
+  const window = fakeWindow(routes)
+  window.bodlEvents = { cart: { removeItem: callback => { handlers.remove = callback } } }
+  const Hellotext = hellotext()
+
+  startTracking(window, Hellotext, null)
+  await new Promise(resolve => setImmediate(resolve))
+  routes['/api/storefront/carts'] = json([])
+  await handlers.remove({ line_items: [{ product_id: 1, quantity: 1 }] })
+
+  assert.strictEqual(Hellotext.events[1][0], 'cart.removed')
+  assert.strictEqual(Hellotext.events[1][1].object_parameters.reference, 'cart-1')
+})
+
+test('loads and starts the SDK once when copies arrive while it is loading', async () => {
+  const initialized = []
+  const scripts = []
+  const window = fakeWindow()
+  const document = { createElement: () => ({}), head: { appendChild: script => scripts.push(script) } }
+  const state = { parts: new Set(['widgets']), business: 'b' }
+
+  const first = boot(window, document, state)
+  await new Promise(resolve => setImmediate(resolve))
+  state.parts.add('popup')
+  const second = boot(window, document, state)
+  await new Promise(resolve => setImmediate(resolve))
+
+  window.Hellotext = { ...hellotext(), initialize: async (business, config) => initialized.push(config) }
+  scripts[0].onload()
+  await Promise.all([first, second])
+
+  assert.strictEqual(scripts.length, 1)
+  assert.deepStrictEqual(initialized, [configFor(new Set(['widgets', 'popup']))])
 })
 
 test('starts once for several copies, and again only when more was accepted', async () => {

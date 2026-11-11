@@ -68,32 +68,38 @@
   async function customerToken(window, clientId) {
     if (!clientId || storage(window, 'getItem', `${STATE_KEY}:identified`)) return null
 
+    // BigCommerce answers with the JWT as plain text, and 404 for a guest.
     const response = await window.fetch(`/customer/current.jwt?app_client_id=${encodeURIComponent(clientId)}`, { credentials: 'same-origin' })
     if (!response.ok) return null
 
-    const body = await response.json()
-    return body.token || null
+    return (await response.text()).trim() || null
   }
 
   // Tells Hellotext which cart this visit holds, and who is signed in. Backend orders are attributed through it.
+  // Returns the current cart id. Each lookup fails alone, so a broken one never hides the other.
   async function reportSession(window, Hellotext, clientId, apiRoot = API_ROOT) {
-    const [cartId, token] = await Promise.all([currentCartId(window), customerToken(window, clientId)])
+    const [cartId, token] = await Promise.all([
+      currentCartId(window).catch(() => null),
+      customerToken(window, clientId).catch(() => null),
+    ])
     const cartKey = `${STATE_KEY}:cart`
+    const reportedCart = `${Hellotext.session}:${cartId}`
     const body = { session: Hellotext.session }
 
-    if (cartId && storage(window, 'getItem', cartKey) !== cartId) body.cart_id = cartId
+    if (cartId && storage(window, 'getItem', cartKey) !== reportedCart) body.cart_id = cartId
     if (token) body.customer_token = token
-    if (!body.cart_id && !body.customer_token) return
+    if (!body.cart_id && !body.customer_token) return cartId
 
     const response = await window.fetch(`${apiRoot}/big_commerce/sessions`, {
       method: 'POST',
       headers: Hellotext.headers,
       body: JSON.stringify(body),
     })
-    if (!response.ok) return
+    if (!response.ok) return cartId
 
-    if (body.cart_id) storage(window, 'setItem', cartKey, body.cart_id)
+    if (body.cart_id) storage(window, 'setItem', cartKey, reportedCart)
     if (token) storage(window, 'setItem', `${STATE_KEY}:identified`, '1')
+    return cartId
   }
 
   function send(Hellotext, event) {
@@ -103,7 +109,14 @@
   function startTracking(window, Hellotext, clientId, apiRoot) {
     send(Hellotext, { action: 'page.viewed', params: {} })
 
-    const report = () => reportSession(window, Hellotext, clientId, apiRoot).catch(() => {})
+    // BigCommerce deletes the cart with its last item, so that removal is reported with the cart seen before it.
+    let lastCartId = null
+    const remember = cartId => {
+      if (cartId) lastCartId = cartId
+      return cartId
+    }
+
+    const report = () => reportSession(window, Hellotext, clientId, apiRoot).then(remember).catch(() => {})
     report()
 
     const bodl = window.bodlEvents
@@ -114,7 +127,7 @@
       if (typeof subscribe !== 'function') return
 
       subscribe.call(bodl[namespace], async payload => {
-        const cartId = namespace === 'cart' ? await currentCartId(window).catch(() => null) : null
+        const cartId = namespace === 'cart' ? remember(await currentCartId(window).catch(() => null)) || lastCartId : null
 
         send(Hellotext, eventFrom(action, payload, cartId))
         if (namespace === 'cart') report()
@@ -135,16 +148,24 @@
     })
   }
 
+  // Copies that arrive while the SDK is still loading wait for that start, so the SDK loads and starts once.
+  function boot(window, document, state) {
+    state.queue = (state.queue || Promise.resolve()).catch(() => {}).then(() => start(window, document, state))
+    return state.queue
+  }
+
   // Starts again only when the shopper accepted more without reloading the page.
-  async function boot(window, document, state) {
-    const key = [...state.parts].sort().join(',')
+  // Reads what was accepted only once the SDK is loaded, so copies that arrived meanwhile start with it.
+  async function start(window, document, state) {
+    const Hellotext = await loadSdk(window, document, state.sdkUrl)
+    const parts = new Set(state.parts)
+    const key = [...parts].sort().join(',')
     if (key === state.booted) return
     state.booted = key
 
-    const Hellotext = await loadSdk(window, document, state.sdkUrl)
-    await Hellotext.initialize(state.business, { ...configFor(state.parts), ...(state.apiRoot ? { apiRoot: state.apiRoot } : {}) })
+    await Hellotext.initialize(state.business, { ...configFor(parts), ...(state.apiRoot ? { apiRoot: state.apiRoot } : {}) })
 
-    if (state.parts.has('tracking') && !state.tracking) {
+    if (parts.has('tracking') && !state.tracking) {
       state.tracking = true
       startTracking(window, Hellotext, state.clientId, state.apiRoot || API_ROOT)
     }
@@ -160,13 +181,13 @@
     state.apiRoot = query.get('api')
     state.sdkUrl = query.get('sdk')
 
-    const start = () => boot(window, document, state).catch(() => {})
+    const run = () => boot(window, document, state).catch(() => {})
 
     // The copies load one after another: waiting for the page lets one start see them all.
-    if (document.readyState === 'complete') window.setTimeout(start, 0)
+    if (document.readyState === 'complete') window.setTimeout(run, 0)
     else if (!state.waiting) {
       state.waiting = true
-      window.addEventListener('load', start, { once: true })
+      window.addEventListener('load', run, { once: true })
     }
   }
 
