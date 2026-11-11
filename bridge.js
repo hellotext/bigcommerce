@@ -65,14 +65,26 @@
     return (carts[0] && carts[0].id) || null
   }
 
+  // Asked on every report, so a shopper who signs out or into another account is noticed.
   async function customerToken(window, clientId) {
-    if (!clientId || storage(window, 'getItem', `${STATE_KEY}:identified`)) return null
+    if (!clientId) return null
 
     // BigCommerce answers with the JWT as plain text, and 404 for a guest.
     const response = await window.fetch(`/customer/current.jwt?app_client_id=${encodeURIComponent(clientId)}`, { credentials: 'same-origin' })
     if (!response.ok) return null
 
     return (await response.text()).trim() || null
+  }
+
+  // Each token is new, so the customer it names is what tells whether this one was already reported. Only to skip
+  // repeats: Hellotext verifies the token itself. An unreadable token is simply reported again.
+  function customerOf(token) {
+    try {
+      const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+      return String(JSON.parse(atob(payload)).customer.id)
+    } catch (_) {
+      return token
+    }
   }
 
   // Tells Hellotext which cart this visit holds, and who is signed in. Backend orders are attributed through it.
@@ -83,11 +95,13 @@
       customerToken(window, clientId).catch(() => null),
     ])
     const cartKey = `${STATE_KEY}:cart`
+    const customerKey = `${STATE_KEY}:identified`
     const reportedCart = `${Hellotext.session}:${cartId}`
+    const reportedCustomer = token && `${Hellotext.session}:${customerOf(token)}`
     const body = { session: Hellotext.session }
 
     if (cartId && storage(window, 'getItem', cartKey) !== reportedCart) body.cart_id = cartId
-    if (token) body.customer_token = token
+    if (token && storage(window, 'getItem', customerKey) !== reportedCustomer) body.customer_token = token
     if (!body.cart_id && !body.customer_token) return cartId
 
     const response = await window.fetch(`${apiRoot}/big_commerce/sessions`, {
@@ -98,7 +112,7 @@
     if (!response.ok) return cartId
 
     if (body.cart_id) storage(window, 'setItem', cartKey, reportedCart)
-    if (token) storage(window, 'setItem', `${STATE_KEY}:identified`, '1')
+    if (body.customer_token) storage(window, 'setItem', customerKey, reportedCustomer)
     return cartId
   }
 
@@ -161,9 +175,10 @@
     const parts = new Set(state.parts)
     const key = [...parts].sort().join(',')
     if (key === state.booted) return
-    state.booted = key
 
+    // Marked only once it worked, so a later copy can try again after a failure.
     await Hellotext.initialize(state.business, { ...configFor(parts), ...(state.apiRoot ? { apiRoot: state.apiRoot } : {}) })
+    state.booted = key
 
     if (parts.has('tracking') && !state.tracking) {
       state.tracking = true

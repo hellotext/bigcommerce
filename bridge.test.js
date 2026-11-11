@@ -77,6 +77,27 @@ test('reports again when the cart changes', async () => {
   assert.strictEqual(window.calls.filter(call => call.url.includes('/big_commerce/sessions')).length, 2)
 })
 
+const jwtFor = (customerId, issuedAt) => ['h', Buffer.from(JSON.stringify({ customer: { id: customerId }, iat: issuedAt })).toString('base64url'), 's'].join('.')
+
+test('reports a signed-in customer again only when the customer or the session changes', async () => {
+  const routes = { 'current.jwt': text(jwtFor(1, 1)), '/big_commerce/sessions': json({}) }
+  const window = fakeWindow(routes)
+  const Hellotext = hellotext()
+  const reportedTokens = () => window.calls.filter(call => call.url.includes('/big_commerce/sessions')).map(call => JSON.parse(call.options.body).customer_token)
+
+  await reportSession(window, Hellotext, 'client')
+  routes['current.jwt'] = text(jwtFor(1, 2))
+  await reportSession(window, Hellotext, 'client')
+  assert.deepStrictEqual(reportedTokens(), [jwtFor(1, 1)])
+
+  routes['current.jwt'] = text(jwtFor(2, 3))
+  await reportSession(window, Hellotext, 'client')
+  Hellotext.session = 'session-2'
+  await reportSession(window, Hellotext, 'client')
+
+  assert.deepStrictEqual(reportedTokens(), [jwtFor(1, 1), jwtFor(2, 3), jwtFor(2, 3)])
+})
+
 test('reports the same cart again for a new Hellotext session', async () => {
   const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), '/big_commerce/sessions': json({}) })
   const Hellotext = hellotext()
@@ -161,6 +182,18 @@ test('loads and starts the SDK once when copies arrive while it is loading', asy
 
   assert.strictEqual(scripts.length, 1)
   assert.deepStrictEqual(initialized, [configFor(new Set(['widgets', 'popup']))])
+})
+
+test('tries the same consent again after a failed start', async () => {
+  let attempts = 0
+  const window = { ...fakeWindow(), Hellotext: { ...hellotext(), initialize: async () => { if (++attempts === 1) throw new Error('down') } } }
+  const state = { parts: new Set(['widgets']), business: 'b' }
+
+  await assert.rejects(boot(window, {}, state))
+  await boot(window, {}, state)
+  await boot(window, {}, state)
+
+  assert.strictEqual(attempts, 2)
 })
 
 test('starts once for several copies, and again only when more was accepted', async () => {
