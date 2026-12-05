@@ -3,7 +3,7 @@
 (function () {
   'use strict'
 
-  const SDK_URL = 'https://cdn.jsdelivr.net/npm/@hellotext/hellotext@3/dist/hellotext.js'
+  const SDK_URL = 'https://cdn.jsdelivr.net/npm/@hellotext/hellotext/dist/hellotext.min.js'
   const API_ROOT = 'https://api.hellotext.com/v1'
   const SOURCE = 'big_commerce'
   const STATE_KEY = '__hellotextBigCommerce'
