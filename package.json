@@ -1,0 +1,12 @@
+{
+  "name": "@hellotext/bigcommerce",
+  "version": "1.0.0",
+  "description": "Hellotext tracking and widgets for BigCommerce storefronts",
+  "main": "bridge.js",
+  "files": ["bridge.js"],
+  "license": "MIT",
+  "repository": "hellotext/bigcommerce",
+  "scripts": {
+    "test": "node --test"
+  }
+}
