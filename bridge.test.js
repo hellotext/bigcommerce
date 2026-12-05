@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert')
-const { configFor, eventFrom, reportSession, startTracking, boot } = require('./bridge')
+const { configFor, eventFrom, reportSession, startTracking, addToCart, boot } = require('./bridge')
 
 const sessionStorage = () => {
   const data = new Map()
@@ -18,7 +18,8 @@ function fakeWindow(routes = {}) {
     fetch: async (url, options) => {
       calls.push({ url, options })
       const route = Object.keys(routes).find(key => url.includes(key))
-      return route ? routes[route] : json({}, false)
+      if (!route) return json({}, false)
+      return typeof routes[route] === 'function' ? routes[route](options) : routes[route]
     },
   }
 }
@@ -46,6 +47,16 @@ test('uses the product when BigCommerce names no variant', () => {
   const event = eventFrom('product.viewed', { line_items: [{ product_id: 77, name: 'Tee' }] })
 
   assert.deepStrictEqual(event.params.object_parameters, { reference: '77', name: 'Tee', source: 'big_commerce' })
+})
+
+test('carries the price, brand and categories BODL reports', () => {
+  const line = { product_id: 77, variant_id: 701, quantity: 1, product_name: 'Tee', base_price: 20, sale_price: 15, purchase_price: 15, brand_name: 'Acme', category_names: ['Shirts'] }
+  const item = eventFrom('cart.added', { currency: 'USD', line_items: [line] }).params.object_parameters.items[0]
+
+  assert.deepStrictEqual(item.price, { amount: 15, currency: 'USD' })
+  assert.deepStrictEqual(item.product.price, { amount: 15, currency: 'USD' })
+  assert.strictEqual(item.product.brand, 'Acme')
+  assert.deepStrictEqual(item.product.product.categories, ['Shirts'])
 })
 
 test('ignores an event with nothing in it', () => {
@@ -212,4 +223,112 @@ test('starts once for several copies, and again only when more was accepted', as
   assert.strictEqual(initialized.length, 2)
   assert.strictEqual(initialized[1][1].tracking, true)
   assert.deepStrictEqual(Hellotext.events.map(([action]) => action), ['page.viewed'])
+})
+
+const page = (pathname, metas = {}) => ({
+  location: { origin: 'https://shop.example.com', pathname },
+  document: { querySelector: selector => { const property = selector.match(/property="([^"]+)"/)[1]; return metas[property] ? { content: metas[property] } : null } },
+})
+
+test('sends a product view with the page it was seen on, and no page view for it', async () => {
+  const handlers = {}
+  const window = { ...fakeWindow(), ...page('/tee/', { 'og:type': 'product', 'og:image': 'https://cdn.example.com/tee.jpg' }) }
+  window.bodlEvents = { product: { pageViewed: callback => { handlers.product = callback } } }
+  const Hellotext = hellotext()
+
+  startTracking(window, Hellotext, null)
+  await handlers.product({ line_items: [{ product_id: 77, product_name: 'Tee' }] })
+
+  assert.deepStrictEqual(Hellotext.events.map(([action]) => action), ['product.viewed'])
+  assert.strictEqual(Hellotext.events[0][1].object_parameters.url, 'https://shop.example.com/tee/')
+  assert.strictEqual(Hellotext.events[0][1].object_parameters.image_url, 'https://cdn.example.com/tee.jpg')
+})
+
+test('sends no page view for the cart page', () => {
+  const Hellotext = hellotext()
+
+  startTracking({ ...fakeWindow(), ...page('/cart.php') }, Hellotext, null)
+
+  assert.deepStrictEqual(Hellotext.events, [])
+})
+
+test('tells the SDK which kind of page this is, and again once it starts with more consent', async () => {
+  const handlers = {}
+  const window = { ...fakeWindow(), ...page('/shirts/') }
+  window.bodlEvents = { product: { categoryViewed: callback => { handlers.category = callback } } }
+  window.Hellotext = { ...hellotext(), initialize: async function () { this.page = {} } }
+  const state = { parts: new Set(['widgets']), business: 'b' }
+
+  await boot(window, {}, state)
+  handlers.category({})
+  assert.strictEqual(window.Hellotext.page.section, 'product_collection')
+
+  state.parts.add('popup')
+  await boot(window, {}, state)
+  assert.strictEqual(window.Hellotext.page.section, 'product_collection')
+})
+
+test('marks the home page', async () => {
+  const window = { ...fakeWindow(), ...page('/'), Hellotext: { ...hellotext(), initialize: async function () { this.page = {} } } }
+
+  await boot(window, {}, { parts: new Set(['widgets']), business: 'b' })
+
+  assert.strictEqual(window.Hellotext.page.section, 'homepage')
+})
+
+const storefrontCart = { id: 'cart-1', currency: { code: 'USD' }, lineItems: { physicalItems: [{ productId: 77, variantId: 701, name: 'Tee', sku: 'T', salePrice: 15, quantity: 2 }] } }
+const webchatAdd = { object_parameters: { items: [{ product: 'h1', reference: '77:701', source: 'big_commerce', quantity: 1 }] }, source: { kind: 'webchat', message_id: 'm1' } }
+
+test('adds a Webchat product to the shopper\'s cart and tracks it with its message', async () => {
+  const window = fakeWindow({ '/api/storefront/carts/cart-1/items': json(storefrontCart), '/api/storefront/carts': json([{ id: 'cart-1' }]) })
+  const quantities = []
+  window.jQuery = () => ({ trigger: (event, quantity) => quantities.push([event, quantity]) })
+  const Hellotext = hellotext()
+  let reported = false
+
+  await addToCart(window, Hellotext, { tracking: true, report: () => { reported = true } }, webchatAdd)
+
+  const add = window.calls.find(call => call.url.endsWith('/items'))
+  assert.deepStrictEqual(JSON.parse(add.options.body), { lineItems: [{ productId: 77, variantId: 701, quantity: 1 }] })
+  assert.deepStrictEqual(quantities, [['cart-quantity-update', 2]])
+  assert.strictEqual(Hellotext.events[0][0], 'cart.added')
+  assert.deepStrictEqual(Hellotext.events[0][1].source, webchatAdd.source)
+  assert.strictEqual(Hellotext.events[0][1].object_parameters.reference, 'cart-1')
+  assert.strictEqual(Hellotext.events[0][1].object_parameters.items[0].product.reference, 'variant:701')
+  assert.strictEqual(reported, true)
+})
+
+test('starts a cart for a shopper who has none', async () => {
+  const window = fakeWindow({ '/api/storefront/carts': options => (options && options.method === 'POST' ? json(storefrontCart) : json([])) })
+
+  await addToCart(window, hellotext(), { tracking: false }, webchatAdd)
+
+  assert.deepStrictEqual(window.calls.map(call => [call.url, (call.options && call.options.method) || 'GET']), [['/api/storefront/carts', 'GET'], ['/api/storefront/carts', 'POST']])
+})
+
+test('adds without tracking when the shopper refused analytics', async () => {
+  const window = fakeWindow({ '/api/storefront/carts/cart-1/items': json(storefrontCart), '/api/storefront/carts': json([{ id: 'cart-1' }]) })
+  const Hellotext = hellotext()
+
+  await addToCart(window, Hellotext, { tracking: false }, webchatAdd)
+
+  assert.ok(window.calls.some(call => call.url.endsWith('/items')))
+  assert.deepStrictEqual(Hellotext.events, [])
+})
+
+test('leaves a product of another store alone', async () => {
+  const window = fakeWindow()
+
+  await addToCart(window, hellotext(), { tracking: true }, { object_parameters: { items: [{ reference: '77', source: 'shopify' }] } })
+
+  assert.deepStrictEqual(window.calls, [])
+})
+
+test('tracks nothing when BigCommerce refuses the product', async () => {
+  const window = fakeWindow({ '/api/storefront/carts/cart-1/items': json({ title: 'Missing option' }, false), '/api/storefront/carts': json([{ id: 'cart-1' }]) })
+  const Hellotext = hellotext()
+
+  await addToCart(window, Hellotext, { tracking: true }, webchatAdd)
+
+  assert.deepStrictEqual(Hellotext.events, [])
 })
