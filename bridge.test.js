@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert')
-const { configFor, eventFrom, reportSession, startTracking, addToCart, boot } = require('./bridge')
+const { configFor, eventFrom, reportCustomer, startTracking, addToCart, boot } = require('./bridge')
 
 const sessionStorage = () => {
   const data = new Map()
@@ -64,28 +64,16 @@ test('ignores an event with nothing in it', () => {
   assert.strictEqual(eventFrom('product.viewed', null), null)
 })
 
-test('reports the cart and the signed-in shopper once', async () => {
-  const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), 'current.jwt': text('jwt\n'), '/big_commerce/sessions': json({}) })
+test('reports the signed-in shopper once', async () => {
+  const window = fakeWindow({ 'current.jwt': text('jwt\n'), '/big_commerce/sessions': json({}) })
   const Hellotext = hellotext()
 
-  await reportSession(window, Hellotext, 'client')
-  await reportSession(window, Hellotext, 'client')
+  await reportCustomer(window, Hellotext, 'client')
+  await reportCustomer(window, Hellotext, 'client')
 
   const reports = window.calls.filter(call => call.url.includes('/big_commerce/sessions'))
   assert.strictEqual(reports.length, 1)
-  assert.deepStrictEqual(JSON.parse(reports[0].options.body), { session: 'session-1', cart_id: 'cart-1', customer_token: 'jwt' })
-})
-
-test('reports again when the cart changes', async () => {
-  const routes = { '/api/storefront/carts': json([{ id: 'cart-1' }]), '/big_commerce/sessions': json({}) }
-  const window = fakeWindow(routes)
-  const Hellotext = hellotext()
-
-  await reportSession(window, Hellotext, null)
-  routes['/api/storefront/carts'] = json([{ id: 'cart-2' }])
-  await reportSession(window, Hellotext, null)
-
-  assert.strictEqual(window.calls.filter(call => call.url.includes('/big_commerce/sessions')).length, 2)
+  assert.deepStrictEqual(JSON.parse(reports[0].options.body), { session: 'session-1', customer_token: 'jwt' })
 })
 
 const jwtFor = (customerId, issuedAt) => ['h', Buffer.from(JSON.stringify({ customer: { id: customerId }, iat: issuedAt })).toString('base64url'), 's'].join('.')
@@ -96,53 +84,32 @@ test('reports a signed-in customer again only when the customer or the session c
   const Hellotext = hellotext()
   const reportedTokens = () => window.calls.filter(call => call.url.includes('/big_commerce/sessions')).map(call => JSON.parse(call.options.body).customer_token)
 
-  await reportSession(window, Hellotext, 'client')
+  await reportCustomer(window, Hellotext, 'client')
   routes['current.jwt'] = text(jwtFor(1, 2))
-  await reportSession(window, Hellotext, 'client')
+  await reportCustomer(window, Hellotext, 'client')
   assert.deepStrictEqual(reportedTokens(), [jwtFor(1, 1)])
 
   routes['current.jwt'] = text(jwtFor(2, 3))
-  await reportSession(window, Hellotext, 'client')
+  await reportCustomer(window, Hellotext, 'client')
   Hellotext.session = 'session-2'
-  await reportSession(window, Hellotext, 'client')
+  await reportCustomer(window, Hellotext, 'client')
 
   assert.deepStrictEqual(reportedTokens(), [jwtFor(1, 1), jwtFor(2, 3), jwtFor(2, 3)])
 })
 
-test('reports the same cart again for a new Hellotext session', async () => {
-  const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), '/big_commerce/sessions': json({}) })
-  const Hellotext = hellotext()
-
-  await reportSession(window, Hellotext, null)
-  Hellotext.session = 'session-2'
-  await reportSession(window, Hellotext, null)
-
-  const reports = window.calls.filter(call => call.url.includes('/big_commerce/sessions'))
-  assert.deepStrictEqual(reports.map(call => JSON.parse(call.options.body).session), ['session-1', 'session-2'])
-})
-
-test('still reports the cart when the customer lookup fails', async () => {
-  const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), 'current.jwt': { ok: true, text: async () => { throw new Error('bad') } }, '/big_commerce/sessions': json({}) })
-
-  await reportSession(window, hellotext(), 'client')
-
-  const reports = window.calls.filter(call => call.url.includes('/big_commerce/sessions'))
-  assert.deepStrictEqual(JSON.parse(reports[0].options.body), { session: 'session-1', cart_id: 'cart-1' })
-})
-
-test('reports nothing for a guest with an empty cart', async () => {
+test('reports nothing for a guest', async () => {
   const window = fakeWindow({ '/api/storefront/carts': json([]) })
 
-  await reportSession(window, hellotext(), 'client')
+  await reportCustomer(window, hellotext(), 'client')
 
   assert.strictEqual(window.calls.filter(call => call.url.includes('/big_commerce/sessions')).length, 0)
 })
 
 test('keeps working when session storage is blocked', async () => {
-  const window = fakeWindow({ '/api/storefront/carts': json([{ id: 'cart-1' }]), '/big_commerce/sessions': json({}) })
+  const window = fakeWindow({ 'current.jwt': text('jwt'), '/big_commerce/sessions': json({}) })
   window.sessionStorage = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } }
 
-  await assert.doesNotReject(reportSession(window, hellotext(), null))
+  await assert.doesNotReject(reportCustomer(window, hellotext(), 'client'))
 })
 
 test('tracks the page and subscribes to the events BigCommerce offers', async () => {
@@ -284,9 +251,8 @@ test('adds a Webchat product to the shopper\'s cart and tracks it with its messa
   const quantities = []
   window.jQuery = () => ({ trigger: (event, quantity) => quantities.push([event, quantity]) })
   const Hellotext = hellotext()
-  let reported = false
 
-  await addToCart(window, Hellotext, { tracking: true, report: () => { reported = true } }, webchatAdd)
+  await addToCart(window, Hellotext, { tracking: true }, webchatAdd)
 
   const add = window.calls.find(call => call.url.endsWith('/items'))
   assert.deepStrictEqual(JSON.parse(add.options.body), { lineItems: [{ productId: 77, variantId: 701, quantity: 1 }] })
@@ -295,7 +261,6 @@ test('adds a Webchat product to the shopper\'s cart and tracks it with its messa
   assert.deepStrictEqual(Hellotext.events[0][1].source, webchatAdd.source)
   assert.strictEqual(Hellotext.events[0][1].object_parameters.reference, 'cart-1')
   assert.strictEqual(Hellotext.events[0][1].object_parameters.items[0].product.reference, 'variant:701')
-  assert.strictEqual(reported, true)
 })
 
 test('starts a cart for a shopper who has none', async () => {

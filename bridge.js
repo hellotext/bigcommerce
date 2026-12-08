@@ -133,7 +133,7 @@
     return (carts[0] && carts[0].id) || null
   }
 
-  // Asked on every report, so a shopper who signs out or into another account is noticed.
+  // Asked on every page, so a shopper who signs out or into another account is noticed.
   async function customerToken(window, clientId) {
     if (!clientId) return null
 
@@ -155,33 +155,22 @@
     }
   }
 
-  // Tells Hellotext which cart this visit holds, and who is signed in. Backend orders are attributed through it.
-  // Returns the current cart id. Each lookup fails alone, so a broken one never hides the other.
-  async function reportSession(window, Hellotext, clientId, apiRoot = API_ROOT) {
-    const [cartId, token] = await Promise.all([
-      currentCartId(window).catch(() => null),
-      customerToken(window, clientId).catch(() => null),
-    ])
-    const cartKey = `${STATE_KEY}:cart`
-    const customerKey = `${STATE_KEY}:identified`
-    const reportedCart = `${Hellotext.session}:${cartId}`
-    const reportedCustomer = token && `${Hellotext.session}:${customerOf(token)}`
-    const body = { session: Hellotext.session }
+  // Tells Hellotext who is signed in, once per customer and session. The cart needs no report: its events carry
+  // BigCommerce's cart id, which is how backend orders find the session that held it.
+  async function reportCustomer(window, Hellotext, clientId, apiRoot = API_ROOT) {
+    const token = await customerToken(window, clientId).catch(() => null)
+    if (!token) return
 
-    if (cartId && storage(window, 'getItem', cartKey) !== reportedCart) body.cart_id = cartId
-    if (token && storage(window, 'getItem', customerKey) !== reportedCustomer) body.customer_token = token
-    if (!body.cart_id && !body.customer_token) return cartId
+    const key = `${STATE_KEY}:identified`
+    const reported = `${Hellotext.session}:${customerOf(token)}`
+    if (storage(window, 'getItem', key) === reported) return
 
     const response = await window.fetch(`${apiRoot}/big_commerce/sessions`, {
       method: 'POST',
       headers: Hellotext.headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify({ session: Hellotext.session, customer_token: token }),
     })
-    if (!response.ok) return cartId
-
-    if (body.cart_id) storage(window, 'setItem', cartKey, reportedCart)
-    if (body.customer_token) storage(window, 'setItem', customerKey, reportedCustomer)
-    return cartId
+    if (response.ok) storage(window, 'setItem', key, reported)
   }
 
   function send(Hellotext, event) {
@@ -242,12 +231,11 @@
     if (event && data.source) event.params.source = data.source
 
     send(Hellotext, event)
-    if (state.report) state.report()
   }
 
-  // Answers the session report, so a cart added from Webchat is reported too.
   function startTracking(window, Hellotext, clientId, apiRoot) {
     send(Hellotext, pageView(window))
+    reportCustomer(window, Hellotext, clientId, apiRoot).catch(() => {})
 
     // BigCommerce deletes the cart with its last item, so that removal is reported with the cart seen before it.
     let lastCartId = null
@@ -255,12 +243,10 @@
       if (cartId) lastCartId = cartId
       return cartId
     }
-
-    const report = () => reportSession(window, Hellotext, clientId, apiRoot).then(remember).catch(() => {})
-    report()
+    currentCartId(window).then(remember).catch(() => {})
 
     const bodl = window.bodlEvents
-    if (!bodl) return report
+    if (!bodl) return
 
     SUBSCRIPTIONS.forEach(([namespace, method, action]) => {
       const subscribe = bodl[namespace] && bodl[namespace][method]
@@ -270,11 +256,8 @@
         const cartId = namespace === 'cart' ? remember(await currentCartId(window).catch(() => null)) || lastCartId : null
 
         send(Hellotext, eventFrom(action, payload, cartId, action === 'product.viewed' ? pageDetails(window) : {}))
-        if (namespace === 'cart') report()
       })
     })
-
-    return report
   }
 
   function loadSdk(window, document, url) {
@@ -323,7 +306,7 @@
 
     if (parts.has('tracking') && !state.tracking) {
       state.tracking = true
-      state.report = startTracking(window, Hellotext, state.clientId, state.apiRoot || API_ROOT)
+      startTracking(window, Hellotext, state.clientId, state.apiRoot || API_ROOT)
     }
   }
 
@@ -348,7 +331,7 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { configFor, eventFrom, reportSession, startTracking, addToCart, watchSections, boot, install }
+    module.exports = { configFor, eventFrom, reportCustomer, startTracking, addToCart, watchSections, boot, install }
   } else {
     install(window, document)
   }
